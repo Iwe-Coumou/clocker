@@ -324,6 +324,50 @@ test('the balance anchor round-trips and rejects junk', async () => {
   assert.equal(state.settings.balanceAnchor, '');
 });
 
+const markWeek = (date, off) =>
+  api('/api/weeks-off', { method: 'POST', body: JSON.stringify({ date, off }) });
+
+test('a week off can be marked by any of its days, once, and unmarked', async () => {
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify({ weekStart: 1, weeksOff: [] }) });
+
+  // Monday 20 July through Sunday 26 July is one week, stored as its Thursday.
+  let state = await markWeek('2026-07-20', true);
+  assert.deepEqual(state.settings.weeksOff, ['2026-07-23']);
+  state = await markWeek('2026-07-26', true);
+  assert.deepEqual(state.settings.weeksOff, ['2026-07-23'], 'the same week is not listed twice');
+
+  // An unrelated settings save must not bring the contracted hours back.
+  state = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ weeklyTarget: 8, weekStart: 1 }) });
+  assert.deepEqual(state.settings.weeksOff, ['2026-07-23']);
+
+  await assert.rejects(() => markWeek('2026-02-31', true), /400/);
+  await assert.rejects(() => markWeek('2026-07-20'), /400/, 'off must be explicit');
+
+  state = await markWeek('2026-07-27', true);
+  state = await markWeek('2026-07-22', false);
+  assert.deepEqual(state.settings.weeksOff, ['2026-07-30'], 'only the named week is cleared');
+  await markWeek('2026-07-30', false);
+});
+
+test('a week off stays the same week when the week start changes', async () => {
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify({ weekStart: 0, weeksOff: [] }) });
+  await markWeek('2026-07-19', true); // Sunday 19 through Saturday 25 July
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify({ weekStart: 1 }) });
+
+  // Now Monday 20 through Sunday 26, so any of those days must find it.
+  const state = await markWeek('2026-07-26', false);
+  assert.deepEqual(state.settings.weeksOff, []);
+});
+
+test('weeks off come back with a replace import', async () => {
+  const state = await api('/api/import', {
+    method: 'POST',
+    body: JSON.stringify({ entries: [], settings: { weekStart: 1, weeksOff: ['2026-07-23', 'junk', 7] } })
+  });
+  assert.deepEqual(state.settings.weeksOff, ['2026-07-23']);
+  await markWeek('2026-07-23', false);
+});
+
 test('the running version is reported to the client', async () => {
   const state = await api('/api/state');
   assert.match(state.version, /^\d+\.\d+\.\d+$/, 'a semver string for the footer');

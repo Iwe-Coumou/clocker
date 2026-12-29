@@ -11,7 +11,7 @@
   // whatever the API returns after every mutation.
 
   let entries = [];
-  let settings = { weeklyTarget: 8, weekStart: 1 };
+  let settings = { weeklyTarget: 8, weekStart: 1, weeksOff: [] };
   // { date, note, running, elapsedMs, receivedAt } | null — see applyState.
   let activeShift = null;
   let ledgerRange = 'week'; // 'week' | 'all'
@@ -236,6 +236,19 @@
     return anchor || first || toDateStr(startOfWeek(todayStr()));
   }
 
+  // A week off asks for nothing, so hours worked in one only ever move the
+  // balance up. The server stores one date per week off; which week that is
+  // depends on the week start, so it's resolved here rather than compared raw.
+  let offCache = null;
+  let offVersion = -1;
+  function weeksOff(){
+    if (offVersion === dataVersion) return offCache;
+    offCache = new Set((settings.weeksOff || []).map(weekKeyOf));
+    offVersion = dataVersion;
+    return offCache;
+  }
+  function isWeekOff(weekStartStr){ return weeksOff().has(weekStartStr); }
+
   // Every week from the start of the balance through the current one, each with
   // the goal it was actually held to. Built in one pass because a week's goal
   // depends on every week before it.
@@ -256,20 +269,26 @@
     const rows = [];
     const index = new Map();
     let banked = 0;
+    let worked = 0; // weeks so far that the contract counted, i.e. not off
     let wk = balanceStart();
     // The bound is a guard against a corrupt anchor date, not a real limit —
     // 5000 weeks is close to a century of them.
     for (let i = 0; wk <= last && i < 5000; i++){
       // What the contract had asked for by the end of last week, against what
       // was actually banked by then. Positive means ahead.
-      const carryIn = banked - i * base;
+      // Snapped to the minute because a week off's goal is *only* the carry:
+      // float dust there would leave a level week owing an invisible sliver.
+      const carryIn = Math.round((banked - worked * base) * 60) / 60;
+      const off = isWeekOff(wk);
       // Clamping at zero never loses a surplus: the goal is derived from the
       // running totals, so anything the clamp swallows is still in `banked` and
       // shows up as a lower goal the week after.
-      const goal = Math.max(0, base - carryIn);
+      // On a week off that leaves just the backlog, if there is one.
+      const goal = Math.max(0, (off ? 0 : base) - carryIn);
       const week = weekTotal(wk, byDay);
       banked += week.total;
-      const row = { wk, index: i, total: week.total, daysLogged: week.daysLogged, goal, carryIn };
+      if (!off) worked++;
+      const row = { wk, off, total: week.total, daysLogged: week.daysLogged, goal, carryIn };
       rows.push(row);
       index.set(wk, row);
       wk = nextWeekStart(wk);
@@ -285,7 +304,8 @@
   // The contracted weekly hours, adjusted by everything banked before this week.
   function weekGoal(weekStartStr){
     const row = weekRow(weekStartStr);
-    return row ? row.goal : settings.weeklyTarget;
+    if (row) return row.goal;
+    return isWeekOff(weekStartStr) ? 0 : settings.weeklyTarget;
   }
 
   // How you stood at the end of last week. Deliberately not the balance
@@ -491,7 +511,7 @@
     const target = weekGoal(wkStartStr);
     // A goal of zero is a real answer, not a missing one — the month is already
     // covered through this week, so the very first minute is over.
-    return { total, target, over: total > target };
+    return { total, target, over: total > target, off: isWeekOff(wkStartStr) };
   }
 
   function renderShiftProjection(){
@@ -501,9 +521,15 @@
       el.classList.remove('is-over');
       return;
     }
-    const { total, target, over } = projectedWeek();
+    const { total, target, over, off } = projectedWeek();
     el.hidden = false;
     el.classList.toggle('is-over', over);
+    if (off){
+      // The target of a week off is the backlog, not a quota to be "over".
+      el.innerHTML = `Week off · <strong>${fmtHM(total)}</strong> logged with this shift` +
+        (target > 0 ? ` · ${over ? 'caught up' : `${fmtHM(target - total)} still owed`}` : '');
+      return;
+    }
     const tail = over
       ? `${fmtHM(total - target)} over`
       : `${fmtHM(target - total)} to go`;
@@ -544,10 +570,14 @@
     });
   }
 
-  function notifyOvertime(){
+  function notifyOvertime(off){
     try{
       if (window.Notification && Notification.permission === 'granted'){
-        new Notification('Clocker', { body: 'This shift has taken you into overtime for the week.' });
+        new Notification('Clocker', {
+          body: off
+            ? 'This shift has cleared the hours you owed.'
+            : 'This shift has taken you into overtime for the week.'
+        });
       }
     }catch(e){ /* the chime is the real signal; a notification is a bonus */ }
   }
@@ -564,14 +594,14 @@
   let overtimeSeen = false;
   function checkOvertime(){
     if (!activeShift){ monitoredStart = null; return; }
-    const { over } = projectedWeek();
+    const { over, off } = projectedWeek();
     if (monitoredStart !== activeShift.startedAt){
       monitoredStart = activeShift.startedAt;
       overtimeSeen = over;
       return;
     }
     if (over && !overtimeSeen){
-      if (chimeEnabled()){ playChime(); notifyOvertime(); }
+      if (chimeEnabled()){ playChime(); notifyOvertime(off); }
       overtimeSeen = true;
     } else if (!over){
       overtimeSeen = false;
@@ -595,13 +625,22 @@
     const { total, daysLogged } = weekTotal(wkStartStr, byDay);
     const week = weekRow(wkStartStr);
     const base = settings.weeklyTarget;
-    const goal = week ? week.goal : base;
+    const goal = weekGoal(wkStartStr);
     const carryIn = week ? week.carryIn : 0;
+    const off = isWeekOff(wkStartStr);
 
     document.getElementById('weekTotal').textContent = fmtHM(total);
     const remaining = goal - total;
     const sub = document.getElementById('weekSub');
-    if (goal <= 0){
+    if (off){
+      // With nothing asked of the week, the balance can be shown live: every
+      // hour logged moves it, and no unworked hour counts against it.
+      const net = carryIn + total;
+      const standing = Math.abs(net) < 1 / 120
+        ? 'balance is level'
+        : `${fmtHM(Math.abs(net))} ${net > 0 ? 'ahead' : 'still owed'}`;
+      sub.textContent = `week off \u00b7 ${standing}`;
+    } else if (goal <= 0){
       sub.textContent = 'nothing required this week \u00b7 you\u2019re already ahead';
     } else if (remaining > 0){
       sub.textContent = `of ${fmtHM(goal)} this week \u00b7 ${fmtHM(remaining)} left`;
@@ -617,7 +656,10 @@
     // threshold because that's the point below which nothing here can render a
     // difference anyway.
     const carryNote = document.getElementById('carryNote');
-    if (Math.abs(carryIn) < 1 / 120){
+    if (off){
+      carryNote.hidden = false;
+      carryNote.textContent = 'nothing contracted \u00b7 anything you log counts toward your balance';
+    } else if (Math.abs(carryIn) < 1 / 120){
       carryNote.hidden = true;
     } else {
       carryNote.hidden = false;
@@ -638,7 +680,10 @@
       : (carryIn < 0 ? 'var(--brass-bright)' : 'var(--paper)');
 
     const statusEl = document.getElementById('statusLabel');
-    if (goal <= 0){
+    if (off){
+      statusEl.textContent = 'Week off';
+      statusEl.style.color = 'var(--teal)';
+    } else if (goal <= 0){
       statusEl.textContent = 'Covered';
       statusEl.style.color = 'var(--teal)';
     } else if (total >= goal){
@@ -910,16 +955,18 @@
         : `<div class="hbar-goal" style="bottom:${Math.min(100, (r.goal / max) * 100)}%"></div>`;
       // The bar itself carries the numbers for anyone hovering, which is also
       // where a screen reader picks them up.
-      const tip = r.goal === null
-        ? `${r.label}: ${fmtHM(r.total)}`
-        : `${r.label}: ${fmtHM(r.total)} of ${fmtHM(r.goal)}`;
+      const tip = `${r.label}: ${fmtHM(r.total)}` +
+        (r.off ? ' (week off)' : (r.goal === null ? '' : ` of ${fmtHM(r.goal)}`));
+      const barClass = r.off ? 'is-off' : verdictClass(r.total, r.goal, r.isCurrent);
+      // An empty column needs a reason, or a week off reads as a missed one.
+      const value = r.total > 0 ? fmtHM(r.total) : (r.off ? 'off' : '');
 
       col.innerHTML = `
         <div class="hbar-track" title="${escapeHtml(tip)}">
-          <div class="hbar ${verdictClass(r.total, r.goal, r.isCurrent)}" style="height:${pct}%"></div>
+          <div class="hbar ${barClass}" style="height:${pct}%"></div>
           ${goalMark}
         </div>
-        <div class="hbar-value">${r.total > 0 ? fmtHM(r.total) : ''}</div>
+        <div class="hbar-value">${value}</div>
         <div class="hbar-label">${r.label}</div>`;
       cols.appendChild(col);
     }
@@ -928,7 +975,7 @@
 
   // Only the keys actually on the chart, so the month view doesn't advertise a
   // verdict it never renders.
-  function drawChartLegend(withGoals){
+  function drawChartLegend(withGoals, withOff){
     const legend = document.getElementById('chartLegend');
     if (!withGoals){
       legend.hidden = true;
@@ -939,7 +986,8 @@
       ['is-under', 'under goal'],
       ['is-over', 'over goal'],
       ['is-met', 'exactly met'],
-      ['is-current', 'in progress']
+      ['is-current', 'in progress'],
+      ...(withOff ? [['is-off', 'week off']] : [])
     ].map(([cls, text]) => `<span class="legend-item"><span class="legend-swatch ${cls}"></span>${text}</span>`)
       .join('') +
       '<span class="legend-item"><span class="legend-goal"></span>goal</span>';
@@ -1004,6 +1052,7 @@
         wk,
         total: row ? row.total : weekTotal(wk, byDay).total,
         goal: row ? row.goal : null, // null means the week predates the settle point
+        off: Boolean(row && row.off),
         isCurrent: wk === currentWkKey,
         label: `${MONTH_SHORT[start.getMonth()]} ${start.getDate()}`
       };
@@ -1011,13 +1060,15 @@
 
     // A settled week has no goal left to be measured against, so it is drawn
     // as a plain neutral bar rather than being judged against a revived one.
+    // A week off isn't judged either: its backlog was optional to work on.
     drawHistoryBars(weeks.map((w) => ({
       total: w.total,
-      goal: w.goal,
+      goal: w.off ? null : w.goal,
+      off: w.off,
       isCurrent: w.isCurrent,
       label: w.label
     })));
-    drawChartLegend(true);
+    drawChartLegend(true, weeks.some((w) => w.off));
 
     const table = document.getElementById('historyTable');
     for (const w of weeks){
@@ -1032,6 +1083,15 @@
           `${range} <span class="hist-flag is-quiet">settled</span>`,
           fmtHM(w.total),
           'is-settled'
+        ));
+        continue;
+      }
+
+      if (w.off){
+        table.appendChild(histRow(
+          `${range}${w.isCurrent ? ' (current)' : ''} <span class="hist-flag is-quiet">week off</span>`,
+          fmtHM(w.total),
+          'is-off'
         ));
         continue;
       }
@@ -1263,11 +1323,76 @@
       : 'nothing logged yet';
   }
 
+  // ---------- Weeks off ----------
+
+  const weekOffDate = document.getElementById('weekOffDate');
+  const weekOffBtn = document.getElementById('weekOffBtn');
+  const weekOffPreview = document.getElementById('weekOffPreview');
+  const weekOffList = document.getElementById('weekOffList');
+
+  function fmtWeekRange(weekStartStr){
+    const end = toDateStr(addDays(parseDateStr(weekStartStr), 6));
+    // The year only matters once the week isn't in this one.
+    const year = end.slice(0, 4) === todayStr().slice(0, 4) ? '' : ` ${end.slice(0, 4)}`;
+    return `${fmtDayLabel(weekStartStr)} \u2013 ${fmtDayLabel(end)}${year}`;
+  }
+
+  function renderWeekOffPicker(){
+    const wk = weekOffDate.value ? weekKeyOf(weekOffDate.value) : null;
+    const already = wk !== null && isWeekOff(wk);
+    weekOffBtn.disabled = wk === null || already;
+    weekOffPreview.textContent = wk === null
+      ? 'Pick any day in the week.'
+      : `${fmtWeekRange(wk)}${already ? ' is already off' : ''}`;
+  }
+
+  function renderWeeksOff(){
+    renderWeekOffPicker();
+    weekOffList.innerHTML = '';
+    for (const wk of Array.from(weeksOff()).sort().reverse()){
+      const range = fmtWeekRange(wk);
+      const item = document.createElement('li');
+      item.innerHTML = `<span>${range}</span>
+        <button class="session-btn session-del" type="button" aria-label="Remove week off ${range}">\u2715</button>`;
+      item.querySelector('button').addEventListener('click', () => setWeekOff(wk, false));
+      weekOffList.appendChild(item);
+    }
+    weekOffList.hidden = weekOffList.children.length === 0;
+  }
+
+  // Saved straight away rather than when the dialog closes, like settling up.
+  async function setWeekOff(date, off){
+    try{
+      const state = await apiCall('api/weeks-off', {
+        method: 'POST',
+        body: JSON.stringify({ date, off })
+      });
+      applyState(state);
+      renderAll();
+      renderSettleRow();
+      renderWeeksOff();
+    }catch(e){
+      setConnected(false);
+      window.alert('Could not update that week: ' + e.message);
+    }
+  }
+
+  weekOffDate.addEventListener('input', renderWeekOffPicker);
+  weekOffDate.addEventListener('keydown', (ev) => {
+    // Enter would otherwise submit the dialog's form and close it unmarked.
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    if (!weekOffBtn.disabled) weekOffBtn.click();
+  });
+  weekOffBtn.addEventListener('click', () => setWeekOff(weekOffDate.value, true));
+
   document.getElementById('settingsBtn').addEventListener('click', () => {
     weeklyTargetInput.value = settings.weeklyTarget;
     weekStartInput.value = String(settings.weekStart);
     overtimeChimeInput.checked = chimeEnabled();
     renderSettleRow();
+    weekOffDate.value = todayStr();
+    renderWeeksOff();
     settingsDialog.showModal();
   });
 
@@ -1372,6 +1497,8 @@
         renderAll();
         weeklyTargetInput.value = settings.weeklyTarget;
         weekStartInput.value = String(settings.weekStart);
+        renderSettleRow();
+        renderWeeksOff();
         if (mode === 'merge' && state.imported){
           const { added, skipped } = state.imported;
           window.alert(`Added ${added} new ${added === 1 ? 'entry' : 'entries'}` +

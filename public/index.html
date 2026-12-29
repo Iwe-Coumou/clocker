@@ -183,6 +183,19 @@
 
     <div class="settings-divider"></div>
 
+    <div class="settings-field">
+      <label for="weekOffDate">Weeks off</label>
+      <div class="week-off-row">
+        <input type="date" id="weekOffDate" aria-describedby="weekOffPreview">
+        <button type="button" id="weekOffBtn" class="ghost-btn">Mark week off</button>
+      </div>
+      <span id="weekOffPreview" class="settle-since" aria-live="polite"></span>
+      <ul id="weekOffList" class="week-off-list" hidden></ul>
+    </div>
+    <p class="settings-note">A week off adds no contracted hours. You can still log time in it &mdash; that only counts toward catching up or getting ahead.</p>
+
+    <div class="settings-divider"></div>
+
     <div class="settle-row">
       <div class="settle-text">
         <span class="settle-label">Running balance</span>

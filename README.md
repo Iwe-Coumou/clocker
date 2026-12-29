@@ -96,7 +96,7 @@ This is fine for personal use behind Tailscale/your LAN. If you ever expose the 
 - **This week's punch**: the header shows total hours logged this week against this week's goal, with hours remaining (or over), plus your running balance. When the goal has been moved by that balance, a line underneath says so — e.g. `8:00 contracted · 4:00 already banked ahead`.
 - **Day ledger**: browse days with logged time, expand a day to see individual sessions. Sessions that came from the stopwatch also show when they ran and how long they were paused — e.g. `09:15 – 12:40 · paused 0:25`. Entries typed into the form have no measured span, so that line is simply absent rather than faked. Each session has an edit (✎) and delete (✕) button — editing opens the duration, date and note inline, so a mistyped entry or a stopwatch left running too long can be corrected without deleting and re-adding it. Changing the date moves the entry to that day (and drops the recorded times, since they'd then contradict the date beside them). Toggle between "This week" and "All time".
 - **History**: a bar chart plus a collapsible table, toggling between **Weeks** and **Months**. **Weeks** is the view that judges: each bar is drawn against a labelled hour axis with that week's goal marked across it as a dotted line, so you can see at a glance whether the week cleared its bar. Rows show the total against the goal it was actually held to, with an `adjusted` badge on any week whose goal was moved by the carry, and the running balance underneath. **Months** makes no claim about over or under — no goal markers, no colouring — just hours logged, days worked, and an average per week. See "The running balance" below.
-- **Contract & data** (top-right button): change your weekly hour target or which day the week starts on, settle the running balance, export a JSON backup, import a backup, export a CSV sheet, or erase everything.
+- **Contract & data** (top-right button): change your weekly hour target or which day the week starts on, mark weeks off, settle the running balance, export a JSON backup, import a backup, export a CSV sheet, or erase everything.
 
 Two export formats, for two different jobs: **Export backup (.json)** is the one the import buttons read back, so use it to move or restore data. **Export sheet (.csv)** is a flat `date, hours, minutes, note, started_at, ended_at, paused_minutes, logged_at` table for a spreadsheet or an invoice — it can't be imported.
 
@@ -130,10 +130,13 @@ The live shift measures against the **adjusted** goal too, so on a week trimmed 
 | **Amber** | Over the goal — hours banked, carried into next week |
 | **Teal** | Exactly on the goal |
 | **Neutral** | The current week, still running, or a settled one |
+| **Grey** | A week off |
 
 Under is the alarm colour rather than over, because under is the direction that costs you: overtime is hours in the bank that lower next week's goal, while a shortfall is work still outstanding. The week in progress is deliberately left uncoloured — a Tuesday is always short of its goal, and flagging that every week would just be noise.
 
-**Settling up.** A balance that carries forever will, after a long enough gap, ask for a week you're never going to work. **Contract & data → Settle up** draws a line under everything up to the current week and starts the count from level. It's deliberate and confirmed, never automatic — nothing else in the app clears a balance. Your entries aren't touched; only the over/under count restarts, and weeks before the line show in History → Weeks as `settled`, with their hours but no verdict.
+**Weeks off.** On holiday, the contract asks for nothing, so the week shouldn't put you 8 hours behind. **Contract & data → Weeks off** takes any day in a week — past, current or upcoming — and marks that whole week as off. It then adds no contracted hours, and the balance carries straight through it. You can still log time: arrive 6:00 behind, work 4:00 during the week off, and you leave it 2:00 behind; work with nothing owed and it's all banked ahead. The overtime chime sounds when the backlog is cleared. History shows the week with a `week off` badge and no verdict. Remove the mark from the same list and the week counts as normal again.
+
+**Settling up.** A balance that carries forever will, after a long enough gap, ask for a week you're never going to work. **Contract & data → Settle up** draws a line under everything up to the current week and starts the count from level. It's deliberate and confirmed, never automatic — nothing else in the app clears a balance (a week off only stops new hours being asked for). Your entries aren't touched; only the over/under count restarts, and weeks before the line show in History → Weeks as `settled`, with their hours but no verdict.
 
 ### What the Months view is for
 
@@ -177,7 +180,7 @@ The container starts as root only long enough to `chown` the data volume, then r
 
 ## Tests
 
-There's one smoke test covering the endpoints that touch stored data — shifts, entry add/edit/delete, minute rounding, CSV escaping, concurrent writes, and survival across a restart. It boots the real server against a throwaway data file, so the persistence path is exercised for real.
+There's one smoke test covering the endpoints that touch stored data — shifts, entry add/edit/delete, weeks off, minute rounding, CSV escaping, concurrent writes, and survival across a restart. It boots the real server against a throwaway data file, so the persistence path is exercised for real.
 
 ```
 npm install
@@ -200,7 +203,8 @@ A running shift is reported as `{ date, note, running, elapsedMs, startedAt }`. 
 | POST   | `/api/entries`    | `{ date, hours, note? }`                   |
 | PATCH  | `/api/entries/:id`| `{ date?, hours?, note? }` — omitted fields keep their current value |
 | DELETE | `/api/entries/:id`| —                                          |
-| PUT    | `/api/settings`   | `{ weeklyTarget?, weekStart?, balanceAnchor? }` |
+| PUT    | `/api/settings`   | `{ weeklyTarget?, weekStart?, balanceAnchor?, weeksOff? }` |
+| POST   | `/api/weeks-off`  | `{ date, off }` — marks (`true`) or unmarks (`false`) the week containing `date` |
 | POST   | `/api/import`     | `{ entries: [...], settings?: {...} }`     |
 | POST   | `/api/clear`      | — (erases all entries)                     |
 | GET    | `/api/export`     | — (downloads a full JSON backup)           |
@@ -211,7 +215,7 @@ A running shift is reported as `{ date, note, running, elapsedMs, startedAt }`. 
 | POST   | `/api/shift/end`  | — (creates an entry from the elapsed time)  |
 | POST   | `/api/shift/cancel`| — (discards without logging)               |
 
-`balanceAnchor` is a `YYYY-MM-DD` week start, or `""` for "never settled". Settings are applied field by field — anything omitted or malformed keeps its current value, so a partial save can't clear a setting by accident.
+`balanceAnchor` is a `YYYY-MM-DD` week start, or `""` for "never settled". `weeksOff` is a list with one date per week off, kept as the middle day of the week so it still names the same week if the week start is changed. Settings are applied field by field — anything omitted or malformed keeps its current value, so a partial save can't clear a setting by accident.
 
 ## Publishing to Docker Hub
 
@@ -221,7 +225,7 @@ Local builds are single-architecture — building on an Intel/AMD machine produc
 docker login
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
-  -t icoumou/clocker:1.7.0 \
+  -t icoumou/clocker:1.8.0 \
   -t icoumou/clocker:latest \
   --push .
 ```
@@ -241,7 +245,7 @@ docker run -d --name clocker \
   -p 8090:3000 \
   -v clocker-data:/data \
   --restart unless-stopped \
-  icoumou/clocker:1.7.0
+  icoumou/clocker:1.8.0
 ```
 
 Then open **http://localhost:8090**. The `clocker-data` volume is created for you on that first run — there's nothing to set up beforehand.
@@ -269,7 +273,7 @@ docker run -d --name clocker \
   -v clocker-data:/data \
   -e AUTH_USER=yourname -e AUTH_PASS=something-not-guessable \
   --restart unless-stopped \
-  icoumou/clocker:1.7.0
+  icoumou/clocker:1.8.0
 ```
 
 Omit both `-e` flags to run with no login. Environment variables are fixed when the container is created, so changing them later means `docker rm -f clocker` and running it again — safe, since the data is in the volume rather than the container.
@@ -283,7 +287,7 @@ Same thing, but the file remembers the settings for you — worth it for anythin
 ```yaml
 services:
   clocker:
-    image: icoumou/clocker:1.7.0
+    image: icoumou/clocker:1.8.0
     container_name: clocker
     ports:
       # Host side only — change 8090 if it's taken. The app always listens on
@@ -323,6 +327,7 @@ Fine for a five-minute look; use the one-liner or Compose for anything you keep.
 
 ## Changelog
 
+- **1.8.0** — **Weeks off**: mark any week as off in **Contract & data** and it adds no contracted hours to your balance. Time logged in it still counts, purely toward catching up or getting ahead.
 - **1.7.0** — **Runs under a subpath**: the page's API calls are now relative instead of absolute, so Clocker works behind a reverse proxy that mounts it at a path — e.g. `tailscale serve --set-path /clocker http://localhost:8090` — rather than only at `/`. Open it with the trailing slash (`/clocker/`), or the browser resolves the page's files against the root.
 - **1.6.0** — **A history chart you can read**: bars are drawn against a labelled hour axis with each week's goal marked across its own bar, so you can see at a glance whether a week cleared it. **Under the goal is now red and over is amber** — a shortfall is hours owed, overtime is hours banked, and the old colours had that backwards. The week in progress stays uncoloured, since a Tuesday is always short of its goal. The detail table under the chart collapses, and remembers the choice per device.
 - **1.5.0** — **Running balance**: hours now carry between weeks. Go over one week and the next week's goal drops by the surplus; come up short and it rises. The balance runs on indefinitely — the header shows where you stand, and **Contract & data → Settle up** clears it when you decide the slate is clean. The history panel toggles between **Weeks** (each week against the goal it was held to, plus the balance) and **Months** (hours logged, days worked, average per week — descriptive only, no target). The overtime chime now fires at the adjusted goal.

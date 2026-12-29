@@ -28,9 +28,14 @@ const LEGACY_DATA_FILE = path.join(path.dirname(DATA_FILE), 'timecard.json');
 // counts from — set by "Settle up", empty until the user ever presses it. It's
 // a stored setting rather than a derived value because forgiving a balance is a
 // decision, and the app must not quietly re-derive one the user cleared.
+//
+// weeksOff lists the weeks the contract asks nothing of, one date per week. The
+// date kept is the *middle* of the week, not its start: switching the week start
+// between Monday and Sunday shifts a week by a day, and only a date away from
+// the edges is sure to stay inside the week the user actually marked.
 const DEFAULT_STATE = {
   entries: [],
-  settings: { weeklyTarget: 8, weekStart: 1, balanceAnchor: '' },
+  settings: { weeklyTarget: 8, weekStart: 1, balanceAnchor: '', weeksOff: [] },
   activeShift: null
 };
 
@@ -360,6 +365,27 @@ app.post('/api/shift/cancel', async (req, res) => {
   res.json(publicState());
 });
 
+// Calendar dates are handled as UTC midnights here purely so the arithmetic
+// can't trip over a daylight-saving change; no timezone is implied.
+function parseDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const d = new Date(value + 'T00:00:00Z');
+  // The round trip rejects dates that roll over, like 2026-02-31.
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value ? d : null;
+}
+
+// The one date that stands for the week containing `date` — see weeksOff above.
+function midWeek(date) {
+  const daysIn = (date.getUTCDay() - state.settings.weekStart + 7) % 7;
+  const mid = new Date(date);
+  mid.setUTCDate(mid.getUTCDate() - daysIn + 3);
+  return mid.toISOString().slice(0, 10);
+}
+
+function normalizeWeeksOff(list) {
+  return [...new Set(list.map(parseDate).filter(Boolean).map(midWeek))].sort();
+}
+
 // Shared by the settings endpoint and a replace-import, so a backup can't carry
 // in a setting the live endpoint would have rejected. Each field is applied only
 // if present and valid, leaving the rest untouched.
@@ -375,10 +401,28 @@ function applySettings(source) {
       (source.balanceAnchor === '' || /^\d{4}-\d{2}-\d{2}$/.test(source.balanceAnchor))) {
     state.settings.balanceAnchor = source.balanceAnchor;
   }
+  // After weekStart, which decides which week a date falls in.
+  if (Array.isArray(source.weeksOff)) state.settings.weeksOff = normalizeWeeksOff(source.weeksOff);
 }
 
 app.put('/api/settings', async (req, res) => {
   applySettings(req.body);
+  await persist();
+  res.json(publicState());
+});
+
+// Marks or unmarks the week containing `date`. One week at a time rather than
+// the whole list, so a tab left open since before another device marked a week
+// can't wipe that mark by saving its own stale copy.
+app.post('/api/weeks-off', async (req, res) => {
+  const body = req.body || {};
+  const date = parseDate(body.date);
+  if (!date || typeof body.off !== 'boolean') {
+    return res.status(400).json({ error: 'Invalid week. Expect { date: YYYY-MM-DD, off: boolean }.' });
+  }
+  const week = midWeek(date);
+  const others = normalizeWeeksOff(state.settings.weeksOff).filter((d) => d !== week);
+  state.settings.weeksOff = body.off ? others.concat(week).sort() : others;
   await persist();
   res.json(publicState());
 });

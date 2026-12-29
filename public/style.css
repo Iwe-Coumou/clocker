@@ -708,6 +708,8 @@ input:focus-visible, select:focus-visible, button:focus-visible{
 .hbar.is-neutral{ background:var(--brass); opacity:0.8; }
 /* Still running, so not yet judged either way. */
 .hbar.is-current{ background:var(--brass); opacity:0.55; }
+/* A week off had no quota, so whatever was worked in it is only recorded. */
+.hbar.is-off{ background:var(--paper-dim); opacity:0.7; }
 
 /* Where the week's goal sat, drawn across its own bar because the goal moves
    from week to week — a single line across the whole chart would be a lie. */
@@ -758,6 +760,7 @@ input:focus-visible, select:focus-visible, button:focus-visible{
 .legend-swatch.is-over{ background:var(--brass-bright); }
 .legend-swatch.is-met{ background:var(--teal); }
 .legend-swatch.is-current{ background:var(--brass); opacity:0.55; }
+.legend-swatch.is-off{ background:var(--paper-dim); opacity:0.7; }
 .legend-goal{
   width:12px;
   height:0;
@@ -838,8 +841,9 @@ input:focus-visible, select:focus-visible, button:focus-visible{
    Overtime is worth flagging, but it's hours banked, not hours lost — so red
    marks the shortfall and amber the excess, not the other way round. */
 .hist-total.is-under{ color:var(--rust); }
-/* A week from before the settle point: kept for the record, no longer judged. */
-.hist-total.is-settled{ color:var(--paper-dim); font-weight:400; }
+/* A week from before the settle point, or a week off: kept for the record, not
+   judged. */
+.hist-total.is-settled, .hist-total.is-off{ color:var(--paper-dim); font-weight:400; }
 /* Still running. A Tuesday is always short of its goal, so calling it under
    would cry wolf every week — it stays uncoloured until the week is done. */
 .hist-total.is-current{ opacity:0.75; }
@@ -903,6 +907,28 @@ input:focus-visible, select:focus-visible, button:focus-visible{
 .settings-check input{ accent-color:var(--brass); width:16px; height:16px; }
 
 .settings-divider{ height:1px; background:var(--line); margin:2px 0; }
+
+.week-off-row{ display:flex; gap:10px; }
+.week-off-row input{ flex:1; min-width:0; }
+.week-off-row button:disabled{ opacity:0.45; cursor:not-allowed; }
+
+.week-off-list{
+  list-style:none;
+  margin:0;
+  padding:0;
+  max-height:150px;
+  overflow-y:auto;
+}
+.week-off-list[hidden]{ display:none; }
+.week-off-list li{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:5px 2px;
+  border-top:1px solid var(--line);
+  font-family:var(--font-mono);
+  color:var(--paper);
+}
 
 .settle-row{
   display:flex;
